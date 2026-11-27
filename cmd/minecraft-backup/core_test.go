@@ -341,3 +341,58 @@ func TestRestoreRejectsLeadingSlashArchiveEntriesBeforeWriting(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreWritableFilesFallbackNameAndStrictWorldMarkers(t *testing.T) {
+	bedrock, _ := isolatedWorldDirs(t)
+	state := &appState{isGameRunning: func() bool { return false }}
+
+	// 1. Bare db/ folder without level.dat or levelname.txt is rejected.
+	nonWorld := filepath.Join(t.TempDir(), "app-data.zip")
+	writeTestArchive(t, nonWorld, map[string]string{"SomeApp/db/0001.ldb": "not minecraft"})
+	if _, err := state.restoreBackup(nonWorld); err == nil {
+		t.Fatal("archive with bare db/ folder was accepted as a Minecraft world")
+	}
+
+	// 2. .mcworld without levelname.txt falls back to the archive base filename, and read-only ZIP entries extract as writable.
+	mcworld := filepath.Join(t.TempDir(), "MyCastle.mcworld")
+	f, err := os.Create(mcworld)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	hdr := &zip.FileHeader{Name: "level.dat", Method: zip.Deflate}
+	hdr.SetMode(0444)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("level-bytes")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.restoreBackup(mcworld); err != nil {
+		t.Fatal(err)
+	}
+	restoredLevel := filepath.Join(bedrock, "MyCastle", "level.dat")
+	info, err := os.Stat(restoredLevel)
+	if err != nil {
+		t.Fatalf("expected restored world under archive base name: %v", err)
+	}
+	if info.Mode().Perm()&0200 == 0 {
+		t.Fatalf("restored world file is read-only: %v", info.Mode())
+	}
+
+	// 3. zipWorlds does not mutate caller world slice.
+	worlds := []world{{Edition: "Bedrock", ID: "MyCastle", Name: "MyCastle", Path: filepath.Join(bedrock, "MyCastle")}}
+	if _, err := zipWorlds(filepath.Join(t.TempDir(), "out.zip"), worlds); err != nil {
+		t.Fatal(err)
+	}
+	if worlds[0].Root != "" {
+		t.Fatalf("zipWorlds mutated caller slice Root=%q", worlds[0].Root)
+	}
+}

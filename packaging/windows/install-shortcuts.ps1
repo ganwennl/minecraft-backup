@@ -30,8 +30,10 @@ foreach ($shortcutPath in $shortcutPaths) {
             throw "目标路径不是普通快捷方式，未覆盖：$shortcutPath"
         }
         $existing = $shell.CreateShortcut($shortcutPath)
-        if ([string]::IsNullOrWhiteSpace($existing.TargetPath) -or
-            -not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($existing.TargetPath), $resolvedExe)) {
+        $existingName = if ([string]::IsNullOrWhiteSpace($existing.TargetPath)) { '' } else { [IO.Path]::GetFileName($existing.TargetPath) }
+        if ([string]::IsNullOrWhiteSpace($existing.TargetPath) -or (
+            -not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($existing.TargetPath), $resolvedExe) -and
+            -not [StringComparer]::OrdinalIgnoreCase.Equals($existingName, 'Minecraft地图备份.exe'))) {
             throw "同名快捷方式属于其他程序，未覆盖：$shortcutPath"
         }
     }

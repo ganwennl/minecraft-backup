@@ -29,28 +29,6 @@ type notifyIconData struct {
 	BalloonIcon         uintptr
 }
 
-func enableAutomation() error {
-	previous, err := loadSettings()
-	if err != nil {
-		return err
-	}
-	settings := previous
-	settings.Automatic = true
-	if err := saveSettings(settings); err != nil {
-		return err
-	}
-	if err := setStartupEnabled(true); err != nil {
-		if rollback := saveSettings(previous); rollback != nil {
-			return fmt.Errorf("开机启动失败：%v；恢复设置失败：%w", err, rollback)
-		}
-		return err
-	}
-	if other, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(utf16(windowClass))), 0); other != 0 {
-		pPostMessage.Call(other, wmReload, 0, 0)
-	}
-	return nil
-}
-
 func (a *desktopApp) updateSettingsControls() {
 	check := func(id int, enabled bool) {
 		value := uintptr(0)
@@ -131,8 +109,27 @@ func (a *desktopApp) enableHours() {
 	}
 	pEnableWindow.Call(a.controls[idHours], enabled)
 }
+func (a *desktopApp) saveScheduleQuiet() {
+	if a.busy || a.closing {
+		return
+	}
+	mode, _, _ := pSendMessage.Call(a.controls[idSchedule], 0x147, 0, 0)
+	if mode != 1 {
+		return
+	}
+	hours, err := strconv.Atoi(strings.TrimSpace(getText(a.controls[idHours])))
+	if err != nil || hours < 1 || hours > 8760 || hours == a.settings.IntervalHours {
+		return
+	}
+	settings := a.settings
+	settings.IntervalHours = hours
+	if saveSettings(settings) == nil {
+		a.settings = settings
+		a.resetMonitor()
+	}
+}
 func (a *desktopApp) saveSchedule() {
-	if a.busy {
+	if a.busy || a.closing {
 		return
 	}
 	mode, _, _ := pSendMessage.Call(a.controls[idSchedule], 0x147, 0, 0)

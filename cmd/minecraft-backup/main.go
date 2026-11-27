@@ -181,12 +181,14 @@ func findBedrockWorldDirs() []string {
 		}
 	}
 
-	if roaming != "" {
-		dirs = appendNamedDirs(dirs, seen, filepath.Join(roaming, "Minecraft Bedrock"), "minecraftWorlds")
-		dirs = appendNamedDirs(dirs, seen, filepath.Join(roaming, "Minecraft Bedrock Preview"), "minecraftWorlds")
-	}
-	if local != "" {
-		dirs = appendNamedDirs(dirs, seen, filepath.Join(local, "Packages", "Microsoft.MinecraftUWP_8wekyb3d8bbwe", "LocalState"), "minecraftWorlds")
+	if len(dirs) == 0 {
+		if roaming != "" {
+			dirs = appendNamedDirs(dirs, seen, filepath.Join(roaming, "Minecraft Bedrock"), "minecraftWorlds")
+			dirs = appendNamedDirs(dirs, seen, filepath.Join(roaming, "Minecraft Bedrock Preview"), "minecraftWorlds")
+		}
+		if local != "" {
+			dirs = appendNamedDirs(dirs, seen, filepath.Join(local, "Packages", "Microsoft.MinecraftUWP_8wekyb3d8bbwe", "LocalState"), "minecraftWorlds")
+		}
 	}
 
 	sort.Strings(dirs)
@@ -208,16 +210,23 @@ func appendNamedDirs(dirs []string, seen map[string]bool, root, name string) []s
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return dirs
 	}
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !d.IsDir() {
+	cleanRoot := filepath.Clean(root)
+	_ = filepath.WalkDir(cleanRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 		if strings.EqualFold(d.Name(), name) {
 			dirs = appendExistingDir(dirs, seen, path)
 			return filepath.SkipDir
+		}
+		switch strings.ToLower(d.Name()) {
+		case "resource_packs", "behavior_packs", "development_resource_packs", "development_behavior_packs", "skin_packs", "premium_cache", "persona", "treatments", "webcache2":
+			return filepath.SkipDir
+		}
+		if rel, relErr := filepath.Rel(cleanRoot, path); relErr == nil && rel != "." {
+			if strings.Count(rel, string(os.PathSeparator)) >= 6 {
+				return filepath.SkipDir
+			}
 		}
 		return nil
 	})
@@ -306,10 +315,14 @@ func defaultBackupDir() string {
 }
 
 func zipWorlds(out string, worlds []world) (int, error) {
-	return zipWorldsWithOpen(out, worlds, os.Open)
+	return zipWorldsWithComment(out, worlds, "", os.Open)
 }
 
 func zipWorldsWithOpen(out string, worlds []world, openWorldFile func(string) (*os.File, error)) (int, error) {
+	return zipWorldsWithComment(out, worlds, "", openWorldFile)
+}
+
+func zipWorldsWithComment(out string, worlds []world, comment string, openWorldFile func(string) (*os.File, error)) (int, error) {
 	file, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644)
 	if err != nil {
 		return 0, err
@@ -325,17 +338,17 @@ func zipWorldsWithOpen(out string, worlds []world, openWorldFile func(string) (*
 		}
 	}()
 
-	manifestWorlds := make([]world, 0, len(worlds))
+	manifestWorlds := make([]world, len(worlds))
 	usedRoots := map[string]bool{}
-	for i := range worlds {
-		worlds[i].Root = uniqueBackupRootName(backupRootName(worlds[i]), usedRoots)
-		manifestWorlds = append(manifestWorlds, worlds[i])
+	for i, w := range worlds {
+		w.Root = uniqueBackupRootName(backupRootName(w), usedRoots)
+		manifestWorlds[i] = w
 	}
 	if err := writeManifest(zw, manifestWorlds); err != nil {
 		return 0, err
 	}
 
-	for _, w := range worlds {
+	for _, w := range manifestWorlds {
 		root := w.Path
 		prefix := w.Root
 		err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
@@ -394,6 +407,12 @@ func zipWorldsWithOpen(out string, worlds []world, openWorldFile func(string) (*
 			return 0, err
 		}
 	}
+	if comment != "" {
+		if err := zw.SetComment(comment); err != nil {
+			_ = file.Close()
+			return 0, err
+		}
+	}
 	if err := zw.Close(); err != nil {
 		_ = file.Close()
 		return 0, err
@@ -402,7 +421,7 @@ func zipWorldsWithOpen(out string, worlds []world, openWorldFile func(string) (*
 		return 0, err
 	}
 	closed = true
-	return len(worlds), nil
+	return len(manifestWorlds), nil
 }
 
 func backupRootName(w world) string {
@@ -467,12 +486,14 @@ func restoreZip(path string) (int, error) {
 	}
 
 	manifest := readManifest(reader.File)
-	groups := groupZipWorlds(reader.File, manifest)
+	fallbackName := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	groups := groupZipWorldsWithFallback(reader.File, manifest, fallbackName)
 	if len(groups) == 0 {
 		return 0, errors.New("zip 里没有找到世界文件夹")
 	}
 
 	count := 0
+	var totalExtracted int64
 	for _, g := range groups {
 		destBase := restoreBaseDir(g.Edition)
 		if destBase == "" {
@@ -489,7 +510,7 @@ func restoreZip(path string) (int, error) {
 		if err != nil {
 			return count, err
 		}
-		if err := extractZipGroup(reader.File, g.Root, target); err != nil {
+		if err := extractZipGroup(reader.File, g.Root, target, &totalExtracted); err != nil {
 			_ = os.RemoveAll(target)
 			return count, err
 		}
@@ -530,7 +551,11 @@ func readManifest(files []*zip.File) map[string]world {
 }
 
 func groupZipWorlds(files []*zip.File, manifest map[string]world) []world {
-	if w, ok := rootLevelWorld(files); ok {
+	return groupZipWorldsWithFallback(files, manifest, "")
+}
+
+func groupZipWorldsWithFallback(files []*zip.File, manifest map[string]world, fallbackName string) []world {
+	if w, ok := rootLevelWorld(files, fallbackName); ok {
 		return []world{w}
 	}
 
@@ -563,7 +588,7 @@ func groupZipWorlds(files []*zip.File, manifest map[string]world) []world {
 			worlds = append(worlds, w)
 			continue
 		}
-		if !m.hasLevel && !m.hasBedrockDB && !m.hasJavaRegion {
+		if !m.hasLevel {
 			continue
 		}
 		edition := "Bedrock"
@@ -576,7 +601,7 @@ func groupZipWorlds(files []*zip.File, manifest map[string]world) []world {
 	return worlds
 }
 
-func rootLevelWorld(files []*zip.File) (world, bool) {
+func rootLevelWorld(files []*zip.File, fallbackName string) (world, bool) {
 	hasLevel := false
 	hasBedrockDB := false
 	hasJavaRegion := false
@@ -608,7 +633,10 @@ func rootLevelWorld(files []*zip.File) (world, bool) {
 		edition = "Java"
 	}
 	if strings.TrimSpace(name) == "" {
-		name = "Restored World"
+		name = strings.TrimSpace(fallbackName)
+		if name == "" {
+			name = "Restored World"
+		}
 	}
 	return world{
 		Edition: edition,
@@ -686,7 +714,7 @@ func uniqueRestorePath(path string) (string, error) {
 	}
 }
 
-func extractZipGroup(files []*zip.File, root, target string) error {
+func extractZipGroup(files []*zip.File, root, target string, extracted *int64) error {
 	if root != rootZipWorld && unsafeZipRoot(root) {
 		return errors.New("zip 路径不安全")
 	}
@@ -705,7 +733,10 @@ func extractZipGroup(files []*zip.File, root, target string) error {
 		}
 	}
 
-	var extracted int64
+	var localExtracted int64
+	if extracted == nil {
+		extracted = &localExtracted
+	}
 	for _, f := range files {
 		dest, err := zipGroupDestination(f.Name, root, rootPrefix, target, cleanTarget)
 		if err != nil {
@@ -727,17 +758,13 @@ func extractZipGroup(files []*zip.File, root, target string) error {
 		if err != nil {
 			return err
 		}
-		mode := f.Mode().Perm()
-		if mode == 0 {
-			mode = 0644
-		}
-		dst, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		dst, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 		if err != nil {
 			src.Close()
 			return err
 		}
-		n, copyErr := copyWithLimit(dst, src, maxRestoreExtractSize-extracted)
-		extracted += n
+		n, copyErr := copyWithLimit(dst, src, maxRestoreExtractSize-*extracted)
+		*extracted += n
 		closeErr := dst.Close()
 		src.Close()
 		if copyErr != nil {

@@ -180,4 +180,20 @@ func TestJavaMinecraftClientEntryPoints(t *testing.T) {
 			}
 		})
 	}
+
+	dir := t.TempDir()
+	forgeArgs := filepath.Join(dir, "win_args.txt")
+	if err := os.WriteFile(forgeArgs, []byte("-p \"libraries/cpw.jar\"\ncpw.mods.bootstraplauncher.BootstrapLauncher\n--launchTarget\nforgeclient\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if running, err := javaMinecraftClientCommand(`javaw.exe "@` + forgeArgs + `"`); !running || err != nil {
+		t.Fatalf("forge argfile running=%t err=%v", running, err)
+	}
+	gradleArgs := filepath.Join(dir, "gradle_args.txt")
+	if err := os.WriteFile(gradleArgs, []byte("# Gradle worker\n-Xmx512m\nworker.org.gradle.process.internal.worker.GradleWorkerMain\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if running, err := javaMinecraftClientCommand(`java.exe "@` + gradleArgs + `"`); running || err != nil {
+		t.Fatalf("gradle argfile running=%t err=%v", running, err)
+	}
 }

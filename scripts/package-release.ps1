@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 param([string] $OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'))
 
 $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -9,8 +9,7 @@ Set-Location -LiteralPath $sourceRoot
 $utf8 = [Text.UTF8Encoding]::new($false)
 $version = (Get-Content -LiteralPath (Join-Path $sourceRoot 'VERSION') -Encoding UTF8 -Raw).Trim()
 if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'VERSION 格式无效。' }
-$go1264 = Join-Path $env:USERPROFILE 'go\bin\go1.26.4.exe'
-$go = if (Test-Path -LiteralPath $go1264) { $go1264 } else { 'go' }
+$go = (Get-Command go -CommandType Application -ErrorAction Stop).Source
 $goOS = (& $go env GOOS).Trim()
 $goArch = (& $go env GOARCH).Trim()
 if ($LASTEXITCODE -ne 0 -or $goOS -ne 'windows' -or $goArch -ne 'amd64') {
@@ -60,52 +59,56 @@ foreach ($destination in @($exeAsset, $zipAsset, $checksums, $infoAsset)) {
 }
 $staging = Join-Path $output ('package-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $staging | Out-Null
-$portableExe = Join-Path $staging 'Minecraft地图备份.exe'
-& (Join-Path $sourceRoot 'build.ps1') -OutputPath $portableExe
-Copy-Item -LiteralPath $portableExe -Destination $exeAsset
-$documents = @('README.md', 'docs/usage.md', 'docs/usage.en.md', 'docs/development.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'third_party/Go-LICENSE.txt', 'VERSION', 'packaging/windows/install-shortcuts.ps1')
-foreach ($name in $documents) {
-    $destinationName = if ($name -eq 'packaging/windows/install-shortcuts.ps1') { 'install-shortcuts.ps1' } else { $name }
-    $destination = Join-Path $staging $destinationName
-    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $sourceRoot $name) -Destination $destination
-}
-$documents = @($documents | ForEach-Object { if ($_ -eq 'packaging/windows/install-shortcuts.ps1') { 'install-shortcuts.ps1' } else { $_ } })
-$exeHash = (Get-FileHash -LiteralPath $exeAsset -Algorithm SHA256).Hash.ToLowerInvariant()
-$info = [ordered]@{
-    version = $version
-    target = 'windows/amd64'
-    built_at_utc = [DateTime]::UtcNow.ToString('o')
-    go_version = (& $go version).Trim()
-    source_head = $headBefore
-    source_worktree_modified = (@(& git status --porcelain=v1).Count -gt 0)
-    source_sha256 = $sourceDigest
-    source_files = $sourceRecords
-    executable_sha256 = $exeHash
-    code_signed = $false
-    checks = @('go test ./...', 'go vet ./...', 'PE version resource readback', 'ZIP file hash readback')
-}
-[IO.File]::WriteAllText((Join-Path $staging 'RELEASE-INFO.json'), ($info | ConvertTo-Json -Depth 8) + "`n", $utf8)
-Add-Type -AssemblyName System.IO.Compression
-[IO.Compression.ZipFile]::CreateFromDirectory($staging, $zipAsset, [IO.Compression.CompressionLevel]::Optimal, $false)
-$zip = [IO.Compression.ZipFile]::OpenRead($zipAsset)
 try {
-    $expected = @('Minecraft地图备份.exe', 'RELEASE-INFO.json') + $documents
-    if (@($zip.Entries | Where-Object { $_.Name }).Count -ne $expected.Count) { throw 'ZIP 文件数不符。' }
-    foreach ($name in $expected) {
-        $entry = $zip.GetEntry($name)
-        if ($null -eq $entry) { throw "ZIP 缺少文件：$name" }
-        $stream = $entry.Open()
-        try { $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant() }
-        finally { $stream.Dispose() }
-        $wanted = (Get-FileHash -LiteralPath (Join-Path $staging $name) -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -ne $wanted) { throw "ZIP 文件校验失败：$name" }
+    $portableExe = Join-Path $staging 'Minecraft地图备份.exe'
+    & (Join-Path $sourceRoot 'build.ps1') -OutputPath $portableExe
+    Copy-Item -LiteralPath $portableExe -Destination $exeAsset
+    $documents = @('README.md', 'docs/usage.md', 'docs/usage.en.md', 'docs/development.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'third_party/Go-LICENSE.txt', 'VERSION', 'packaging/windows/install-shortcuts.ps1')
+    foreach ($name in $documents) {
+        $destinationName = if ($name -eq 'packaging/windows/install-shortcuts.ps1') { 'install-shortcuts.ps1' } else { $name }
+        $destination = Join-Path $staging $destinationName
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $sourceRoot $name) -Destination $destination
     }
-} finally { $zip.Dispose() }
-if ((& git rev-parse HEAD).Trim() -ne $headBefore -or (Get-RecordsDigest (Get-SourceRecords)) -ne $sourceDigest) {
-    throw '源码在构建过程中变化，未完成发布校验；请使用新空目录重建。'
+    $documents = @($documents | ForEach-Object { if ($_ -eq 'packaging/windows/install-shortcuts.ps1') { 'install-shortcuts.ps1' } else { $_ } })
+    $exeHash = (Get-FileHash -LiteralPath $exeAsset -Algorithm SHA256).Hash.ToLowerInvariant()
+    $info = [ordered]@{
+        version = $version
+        target = 'windows/amd64'
+        built_at_utc = [DateTime]::UtcNow.ToString('o')
+        go_version = (& $go version).Trim()
+        source_head = $headBefore
+        source_worktree_modified = (@(& git status --porcelain=v1).Count -gt 0)
+        source_sha256 = $sourceDigest
+        source_files = $sourceRecords
+        executable_sha256 = $exeHash
+        code_signed = $false
+        checks = @('go test ./...', 'go vet ./...', 'PE version resource readback', 'ZIP file hash readback')
+    }
+    [IO.File]::WriteAllText((Join-Path $staging 'RELEASE-INFO.json'), ($info | ConvertTo-Json -Depth 8) + "`n", $utf8)
+    Add-Type -AssemblyName System.IO.Compression
+    [IO.Compression.ZipFile]::CreateFromDirectory($staging, $zipAsset, [IO.Compression.CompressionLevel]::Optimal, $false)
+    $zip = [IO.Compression.ZipFile]::OpenRead($zipAsset)
+    try {
+        $expected = @('Minecraft地图备份.exe', 'RELEASE-INFO.json') + $documents
+        if (@($zip.Entries | Where-Object { $_.Name }).Count -ne $expected.Count) { throw 'ZIP 文件数不符。' }
+        foreach ($name in $expected) {
+            $entry = $zip.GetEntry($name)
+            if ($null -eq $entry) { throw "ZIP 缺少文件：$name" }
+            $stream = $entry.Open()
+            try { $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant() }
+            finally { $stream.Dispose() }
+            $wanted = (Get-FileHash -LiteralPath (Join-Path $staging $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $wanted) { throw "ZIP 文件校验失败：$name" }
+        }
+    } finally { $zip.Dispose() }
+    if ((& git rev-parse HEAD).Trim() -ne $headBefore -or (Get-RecordsDigest (Get-SourceRecords)) -ne $sourceDigest) {
+        throw '源码在构建过程中变化，未完成发布校验；请使用新空目录重建。'
+    }
+    Copy-Item -LiteralPath (Join-Path $staging 'RELEASE-INFO.json') -Destination $infoAsset
+} finally {
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
 }
-Copy-Item -LiteralPath (Join-Path $staging 'RELEASE-INFO.json') -Destination $infoAsset
 $assets = @($exeAsset, $zipAsset, $infoAsset)
 $lines = @($assets | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_) })
 [IO.File]::WriteAllText($checksums, ($lines -join "`n") + "`n", $utf8)

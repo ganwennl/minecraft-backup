@@ -3,36 +3,42 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
 const (
 	startupRegistryKey   = `Software\Microsoft\Windows\CurrentVersion\Run`
 	startupRegistryValue = "MinecraftWorldBackup"
+	errInvalidParameter  = syscall.Errno(87)
 )
 
 var (
-	backgroundKernel32    = syscall.NewLazyDLL("kernel32.dll")
-	backgroundAdvapi32    = syscall.NewLazyDLL("advapi32.dll")
-	moveBackupFile        = backgroundKernel32.NewProc("MoveFileExW")
-	regOpenStartupKey     = backgroundAdvapi32.NewProc("RegOpenKeyExW")
-	regCreateStartupKey   = backgroundAdvapi32.NewProc("RegCreateKeyExW")
-	regQueryStartupValue  = backgroundAdvapi32.NewProc("RegQueryValueExW")
-	regSetStartupValue    = backgroundAdvapi32.NewProc("RegSetValueExW")
-	regDeleteStartupValue = backgroundAdvapi32.NewProc("RegDeleteValueW")
-	regCloseStartupKey    = backgroundAdvapi32.NewProc("RegCloseKey")
+	backgroundKernel32         = syscall.NewLazyDLL("kernel32.dll")
+	backgroundAdvapi32         = syscall.NewLazyDLL("advapi32.dll")
+	backgroundNtdll            = syscall.NewLazyDLL("ntdll.dll")
+	moveBackupFile             = backgroundKernel32.NewProc("MoveFileExW")
+	regOpenStartupKey          = backgroundAdvapi32.NewProc("RegOpenKeyExW")
+	regCreateStartupKey        = backgroundAdvapi32.NewProc("RegCreateKeyExW")
+	regQueryStartupValue       = backgroundAdvapi32.NewProc("RegQueryValueExW")
+	regSetStartupValue         = backgroundAdvapi32.NewProc("RegSetValueExW")
+	regDeleteStartupValue      = backgroundAdvapi32.NewProc("RegDeleteValueW")
+	regCloseStartupKey         = backgroundAdvapi32.NewProc("RegCloseKey")
+	ntQueryInformationProcess  = backgroundNtdll.NewProc("NtQueryInformationProcess")
 )
+
+type winUnicodeString struct {
+	Length        uint16
+	MaximumLength uint16
+	Buffer        *uint16
+}
 
 // MoveFileExW leaves the previous backup in place when replacing it fails.
 // The caller writes a separate temporary file first, on the same volume.
@@ -209,9 +215,8 @@ type backgroundProcessEntry struct {
 	ExeFile                            [260]uint16
 }
 
-// Native enumeration is cheap and needs no helper process. CIM is used only when
-// java/javaw exists, since its command line is needed to distinguish the game.
-// Errors remain unknown rather than reporting that a game has exited.
+// Native enumeration and command-line inspection use Win32 APIs directly,
+// without spawning PowerShell or WMI child processes on background ticks.
 func probeMinecraftRunning() (bool, error) {
 	snapshot, _, callErr := backgroundKernel32.NewProc("CreateToolhelp32Snapshot").Call(0x2, 0)
 	if snapshot == ^uintptr(0) {
@@ -278,11 +283,13 @@ func nativeMinecraftProcess(name string, pid uint32, imagePath func(uint32) (str
 	case "minecraft.exe":
 		path, err := imagePath(pid)
 		if err != nil {
+			if errors.Is(err, errInvalidParameter) {
+				return false, nil
+			}
 			return false, fmt.Errorf("无法确认 Minecraft 进程类型：%w", err)
 		}
 		parts := strings.Split(strings.ToLower(strings.ReplaceAll(path, "/", `\`)), `\`)
-		// The current Microsoft Store Launcher is also named Minecraft.exe.
-		// Exclude only its confirmed package, rather than arbitrary folder names.
+		// The Microsoft Store Launcher is also named Minecraft.exe; exclude its package.
 		if len(parts) >= 3 && parts[len(parts)-3] == "windowsapps" && strings.HasPrefix(parts[len(parts)-2], "microsoft.4297127d64ec6_") && parts[len(parts)-1] == "minecraft.exe" {
 			return false, nil
 		}
@@ -295,23 +302,77 @@ func nativeMinecraftProcess(name string, pid uint32, imagePath func(uint32) (str
 	}
 }
 
-func probeJavaMinecraft(ids []uint32) (bool, error) {
-	filters := make([]string, len(ids))
-	for i, id := range ids {
-		filters[i] = "ProcessId = " + strconv.FormatUint(uint64(id), 10)
-	}
-	// IDs come only from the native process snapshot; no paths or user input are
-	// interpolated into this fixed query. Empty/null command lines are unknown.
-	script := `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -Filter '` + strings.Join(filters, " OR ") + `' | Where-Object { $_.Name -in @('java.exe','javaw.exe') } | Select-Object ProcessId,CommandLine)`
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
-	configureCommand(cmd)
-	out, err := cmd.Output()
+func processCommandLine(pid uint32) (string, bool, error) {
+	process, err := syscall.OpenProcess(0x1000, false, pid) // PROCESS_QUERY_LIMITED_INFORMATION
 	if err != nil {
-		return false, fmt.Errorf("检测 Java 游戏进程失败：%w", err)
+		// Exited processes (ERROR_INVALID_PARAMETER) and system/other-user service
+		// processes (ERROR_ACCESS_DENIED) are not the current user's game client.
+		if errors.Is(err, errInvalidParameter) || errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
+			return "", false, nil
+		}
+		return "", false, err
 	}
-	return parseJavaMinecraftProcesses(out)
+	defer syscall.CloseHandle(process)
+	const processCommandLineInformation = 60
+	var needed uint32
+	status, _, _ := ntQueryInformationProcess.Call(uintptr(process), processCommandLineInformation, 0, 0, uintptr(unsafe.Pointer(&needed)))
+	if uint32(status) == 0xC000010A { // STATUS_PROCESS_IS_TERMINATING
+		return "", false, nil
+	}
+	if needed == 0 || needed > 1<<20 {
+		return "", false, fmt.Errorf("读取进程命令行长度失败：0x%x", uint32(status))
+	}
+	wordBytes := int(unsafe.Sizeof(uintptr(0)))
+	totalBytes := int(needed) + 64
+	words := make([]uintptr, (totalBytes+wordBytes-1)/wordBytes)
+	status, _, _ = ntQueryInformationProcess.Call(uintptr(process), processCommandLineInformation, uintptr(unsafe.Pointer(&words[0])), uintptr(len(words)*wordBytes), uintptr(unsafe.Pointer(&needed)))
+	if uint32(status) == 0xC000010A {
+		return "", false, nil
+	}
+	if status != 0 {
+		return "", false, fmt.Errorf("读取进程命令行失败：0x%x", uint32(status))
+	}
+	header := (*winUnicodeString)(unsafe.Pointer(&words[0]))
+	if header.Length == 0 || header.Buffer == nil {
+		return "", false, errors.New("进程命令行为空")
+	}
+	chars := unsafe.Slice(header.Buffer, int(header.Length/2))
+	command := syscall.UTF16ToString(chars)
+	runtime.KeepAlive(words)
+	return command, true, nil
+}
+
+func probeJavaMinecraft(ids []uint32) (bool, error) {
+	return probeJavaMinecraftWith(ids, processCommandLine)
+}
+
+func probeJavaMinecraftWith(ids []uint32, readCmd func(uint32) (string, bool, error)) (bool, error) {
+	unknown := false
+	for _, id := range ids {
+		cmd, relevant, err := readCmd(id)
+		if err != nil {
+			unknown = true
+			continue
+		}
+		if !relevant {
+			continue
+		}
+		if strings.TrimSpace(cmd) == "" {
+			unknown = true
+			continue
+		}
+		running, err := javaMinecraftClientCommand(cmd)
+		if running {
+			return true, nil
+		}
+		if err != nil {
+			unknown = true
+		}
+	}
+	if unknown {
+		return false, errors.New("无法读取 Java 进程命令行，游戏状态未知")
+	}
+	return false, nil
 }
 
 func parseJavaMinecraftProcesses(out []byte) (bool, error) {
@@ -325,24 +386,110 @@ func parseJavaMinecraftProcesses(out []byte) (bool, error) {
 	if processes == nil {
 		return false, errors.New("Java 进程检测结果无效")
 	}
-	unknown := false
-	for _, process := range processes {
-		if process.CommandLine == nil || strings.TrimSpace(*process.CommandLine) == "" {
-			unknown = true
+	ids := make([]uint32, len(processes))
+	byID := make(map[uint32]*string, len(processes))
+	for i, p := range processes {
+		id := uint32(i + 1)
+		ids[i] = id
+		byID[id] = p.CommandLine
+	}
+	return probeJavaMinecraftWith(ids, func(id uint32) (string, bool, error) {
+		cmd := byID[id]
+		if cmd == nil {
+			return "", true, errors.New("missing command line")
+		}
+		return *cmd, true, nil
+	})
+}
+
+func parseJavaArgFileTokens(raw []byte) []string {
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	quote := byte(0)
+	text := string(raw)
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if quote == 0 {
+			if c == '#' && !inToken {
+				for i < len(text) && text[i] != '\n' && text[i] != '\r' {
+					i++
+				}
+				continue
+			}
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				if inToken {
+					tokens = append(tokens, cur.String())
+					cur.Reset()
+					inToken = false
+				}
+				continue
+			}
+			if c == '"' || c == '\'' {
+				quote = c
+				inToken = true
+				continue
+			}
+			cur.WriteByte(c)
+			inToken = true
+		} else {
+			if c == '\\' && i+1 < len(text) && (text[i+1] == quote || text[i+1] == '\\') {
+				i++
+				cur.WriteByte(text[i])
+				continue
+			}
+			if c == quote {
+				quote = 0
+				continue
+			}
+			cur.WriteByte(c)
+		}
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
+
+func resolveJavaArgFile(rawPath string) ([]byte, error) {
+	candidates := []string{rawPath}
+	if !filepath.IsAbs(rawPath) {
+		if appdata := os.Getenv("APPDATA"); appdata != "" {
+			candidates = append(candidates, filepath.Join(appdata, ".minecraft", rawPath))
+		}
+	}
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
 			continue
 		}
-		running, err := javaMinecraftClientCommand(*process.CommandLine)
-		if running {
-			return true, nil
-		}
-		if err != nil {
-			unknown = true
+		data, err := os.ReadFile(candidate)
+		if err == nil {
+			return data, nil
 		}
 	}
-	if unknown {
-		return false, errors.New("无法读取 Java 进程命令行，游戏状态未知")
+	return nil, errors.New("Java 使用参数文件，游戏状态未知")
+}
+
+func expandJavaArgs(args []string) ([]string, error) {
+	expanded := make([]string, 0, len(args))
+	expanded = append(expanded, args[0])
+	for _, arg := range args[1:] {
+		if strings.HasPrefix(arg, "@@") {
+			expanded = append(expanded, arg[1:])
+			continue
+		}
+		if strings.HasPrefix(arg, "@") && len(arg) > 1 {
+			data, err := resolveJavaArgFile(arg[1:])
+			if err != nil {
+				return nil, err
+			}
+			expanded = append(expanded, parseJavaArgFileTokens(data)...)
+			continue
+		}
+		expanded = append(expanded, arg)
 	}
-	return false, nil
+	return expanded, nil
 }
 
 func javaMinecraftClientCommand(command string) (bool, error) {
@@ -359,19 +506,19 @@ func javaMinecraftClientCommand(command string) (bool, error) {
 	if count < 2 || count > 8192 {
 		return false, errors.New("Java 启动参数无效")
 	}
-	args := make([]string, count)
-	for i := range args {
-		args[i] = syscall.UTF16ToString(argv[i][:])
+	rawArgs := make([]string, count)
+	for i := range rawArgs {
+		rawArgs[i] = syscall.UTF16ToString(argv[i][:])
+	}
+	args, err := expandJavaArgs(rawArgs)
+	if err != nil {
+		return false, err
 	}
 	// Find the actual Java entry point, skipping options that consume a value.
-	// Minecraft in a launcher/JDK/classpath directory alone is never evidence.
 	main := ""
 	mainIndex := 0
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
-		if strings.HasPrefix(arg, "@") {
-			return false, errors.New("Java 使用参数文件，游戏状态未知")
-		}
 		if arg == "-jar" {
 			return false, nil
 		} // HMCL and other Java launchers use -jar.

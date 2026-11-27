@@ -2,13 +2,7 @@
 // Normal application builds use the checked-in ICOs and need no Node dependency.
 const fs = require('node:fs');
 const path = require('node:path');
-
-let sharp;
-try { sharp = require('sharp'); }
-catch {
-  const bundled = path.join(process.env.USERPROFILE || '', '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/sharp');
-  sharp = require(bundled);
-}
+const sharp = require('sharp');
 const root = path.resolve(__dirname, '..');
 const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 const names = ['app', 'backup', 'restore', 'folder', 'file', 'refresh', 'exit'];

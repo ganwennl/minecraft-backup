@@ -1,4 +1,4 @@
-param([string]$OutputPath)
+﻿param([string]$OutputPath)
 
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
@@ -8,8 +8,7 @@ $scriptDir = Split-Path -Parent $PSScriptRoot
 $packageDir = Join-Path $scriptDir 'cmd/minecraft-backup'
 Set-Location $scriptDir
 
-$go1264 = Join-Path $env:USERPROFILE "go\bin\go1.26.4.exe"
-$go = if (Test-Path -LiteralPath $go1264) { $go1264 } else { "go" }
+$go = (Get-Command go -CommandType Application -ErrorAction Stop).Source
 $exeName = "Minecraft$([char]0x5730)$([char]0x56FE)$([char]0x5907)$([char]0x4EFD).exe"
 if (-not $OutputPath) { $OutputPath = Join-Path $scriptDir ('dist/' + $exeName) }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)

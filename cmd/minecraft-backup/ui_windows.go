@@ -21,7 +21,7 @@ const (
 	windowTitle    = "Minecraft 地图备份"
 	wmDone         = 0x8001
 	wmTray         = 0x8002
-	wmReload       = 0x8003
+	wmActivate     = 0x8003
 	idDest         = 101
 	idBrowseDest   = 102
 	idBackup       = 103
@@ -127,7 +127,7 @@ type desktopApp struct {
 	settings                                                                           appSettings
 	autoStatus                                                                         uintptr
 	monitor                                                                            autoMonitor
-	polling, trayPresent, startup, pendingReload                                       bool
+	polling, trayPresent, startup, closing                                             bool
 	icon                                                                               uintptr
 	taskbarCreated                                                                     uint32
 	modalDepth                                                                         int
@@ -148,16 +148,9 @@ func main() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	background := flag.Bool("background", false, "在托盘后台启动")
-	enable := flag.Bool("enable-automation", false, "开启自动备份和当前用户开机启动")
 	noAuto := flag.Bool("no-auto", false, "仅本次禁用自动备份（用于隔离测试）")
 	flag.Parse()
-	var err error
-	if *enable {
-		err = enableAutomation()
-	} else {
-		err = runDesktop(*background, *noAuto)
-	}
-	if err != nil {
+	if err := runDesktop(*background, *noAuto); err != nil {
 		pMessageBox.Call(0, uintptr(unsafe.Pointer(utf16(err.Error()))), uintptr(unsafe.Pointer(utf16(windowTitle))), 0x10)
 		os.Exit(1)
 	}
@@ -221,7 +214,7 @@ func runDesktop(background, noAuto bool) error {
 	defer func() {
 		user32.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wc.Name)), instance)
 	}()
-	windowWidth, windowHeight := app.scale(980), app.scale(860)
+	windowWidth, windowHeight := app.scale(920), app.scale(680)
 	x, y := uintptr(0x80000000), uintptr(0x80000000)
 	var work winRect
 	if ok, _, _ := user32.NewProc("SystemParametersInfoW").Call(48, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 {
@@ -356,29 +349,32 @@ func (a *desktopApp) layout() {
 	move := func(hwnd uintptr, x, y, width, height int) {
 		pMoveWindow.Call(hwnd, uintptr(a.scale(x)), uintptr(a.scale(y)), uintptr(a.scale(width)), uintptr(a.scale(height)), 1)
 	}
-	move(a.title, 24, 20, w-48, 40)
-	move(a.subtitle, 26, 64, w-52, 26)
-	move(a.controls[idAutomatic], 24, 103, w-224, 30)
-	move(a.controls[idStartup], w-180, 103, 156, 30)
-	move(a.controls[idSchedule], 24, 141, 300, 150)
-	move(a.controls[idHours], 336, 138, 72, 32)
-	move(a.hoursLabel, 420, 142, w-444, 26)
-	move(a.autoStatus, 24, 180, w-48, 26)
-	move(a.destLabel, 24, 219, w-48, 23)
-	move(a.controls[idDest], 24, 246, w-302, 34)
-	move(a.controls[idBrowseDest], w-268, 245, 126, 36)
-	move(a.controls[idBackup], w-132, 245, 108, 36)
-	move(a.restoreLabel, 24, 300, w-48, 23)
-	move(a.controls[idSource], 24, 327, w-302, 34)
-	move(a.controls[idBrowseSource], w-268, 326, 126, 36)
-	move(a.controls[idRestore], w-132, 326, 108, 36)
-	move(a.tip, 24, 378, w-48, 26)
-	move(a.worldsLabel, 24, 422, w-190, 26)
-	move(a.controls[idRefresh], w-150, 414, 126, 34)
-	move(a.worldsText, 24, 458, w-48, h-626)
-	move(a.statusText, 24, h-151, w-48, 80)
-	move(a.controls[idOpen], 24, h-55, 174, 34)
-	move(a.controls[idExit], w-132, h-55, 108, 34)
+	move(a.title, 24, 16, w-48, 36)
+	move(a.subtitle, 26, 54, w-52, 24)
+	move(a.controls[idAutomatic], 24, 86, w-224, 28)
+	move(a.controls[idStartup], w-180, 86, 156, 28)
+	move(a.controls[idSchedule], 24, 121, 300, 150)
+	move(a.controls[idHours], 336, 119, 72, 30)
+	move(a.hoursLabel, 420, 123, w-444, 24)
+	move(a.autoStatus, 24, 157, w-48, 24)
+	move(a.destLabel, 24, 189, w-48, 22)
+	move(a.controls[idDest], 24, 214, w-302, 34)
+	move(a.controls[idBrowseDest], w-268, 213, 126, 36)
+	move(a.controls[idBackup], w-132, 213, 108, 36)
+	move(a.restoreLabel, 24, 258, w-48, 22)
+	move(a.controls[idSource], 24, 283, w-302, 34)
+	move(a.controls[idBrowseSource], w-268, 282, 126, 36)
+	move(a.controls[idRestore], w-132, 282, 108, 36)
+	move(a.tip, 24, 326, w-48, 24)
+	move(a.worldsLabel, 24, 358, w-190, 24)
+	move(a.controls[idRefresh], w-150, 352, 126, 32)
+	worldsHeight := max(48, h-532)
+	statusTop := max(392+worldsHeight+8, h-130)
+	buttonsTop := max(statusTop+80, h-46)
+	move(a.worldsText, 24, 392, w-48, worldsHeight)
+	move(a.statusText, 24, statusTop, w-48, 72)
+	move(a.controls[idOpen], 24, buttonsTop, 174, 34)
+	move(a.controls[idExit], w-132, buttonsTop, 108, 34)
 }
 
 func windowProcedure(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
@@ -401,18 +397,29 @@ func windowProcedure(hwnd uintptr, message uint32, wParam, lParam uintptr) uintp
 		case 0x0024: // WM_GETMINMAXINFO
 			var info minMaxInfo
 			kernel32.NewProc("RtlMoveMemory").Call(uintptr(unsafe.Pointer(&info)), lParam, unsafe.Sizeof(info))
-			info.MinTrackSize = winPoint{int32(a.scale(860)), int32(a.scale(800))}
+			minW, minH := a.scale(760), a.scale(560)
+			var work winRect
+			if ok, _, _ := user32.NewProc("SystemParametersInfoW").Call(48, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 {
+				minW = min(minW, int(work.Right-work.Left))
+				minH = min(minH, int(work.Bottom-work.Top))
+			}
+			info.MinTrackSize = winPoint{int32(minW), int32(minH)}
 			kernel32.NewProc("RtlMoveMemory").Call(lParam, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
 			return 0
-		case 0x0111: // WM_COMMAND: handle button clicks only.
+		case 0x0111: // WM_COMMAND
 			if wParam>>16 == 0 {
 				a.command(int(wParam & 0xffff))
-			} else if int(wParam&0xffff) == idDest && wParam>>16 == 0x200 && !a.busy {
-				a.commitDestination()
-			} else if int(wParam&0xffff) == idSchedule && wParam>>16 == 1 && !a.busy {
-				a.saveSchedule()
-			} else if int(wParam&0xffff) == idHours && wParam>>16 == 0x200 && !a.busy {
-				a.saveSchedule()
+			} else if !a.busy && !a.closing {
+				id, code := int(wParam&0xffff), wParam>>16
+				if id == idDest && code == 0x200 {
+					a.commitDestination()
+				} else if id == idSchedule && code == 1 {
+					a.saveSchedule()
+				} else if id == idHours && code == 0x300 {
+					a.saveScheduleQuiet()
+				} else if id == idHours && code == 0x200 {
+					a.saveSchedule()
+				}
 			}
 			return 0
 		case wmDone:
@@ -426,18 +433,10 @@ func windowProcedure(hwnd uintptr, message uint32, wParam, lParam uintptr) uintp
 				a.trayMenu()
 			}
 			return 0
-		case wmReload:
-			if a.busy || a.modalDepth > 0 {
-				a.pendingReload = true
-			} else {
-				a.reloadSettings()
-			}
+		case wmActivate:
+			a.showWindow()
 			return 0
 		case 0x0113: // WM_TIMER: probing happens off the UI thread.
-			if a.pendingReload && !a.busy && a.modalDepth == 0 {
-				a.pendingReload = false
-				a.reloadSettings()
-			}
 			a.pollAutomation()
 			return 0
 		case 0x0010: // WM_CLOSE
@@ -449,9 +448,11 @@ func windowProcedure(hwnd uintptr, message uint32, wParam, lParam uintptr) uintp
 				a.message("正在处理存档，请等待完成后再关闭。", 0x40)
 				return 0
 			}
+			a.closing = true
 			user32.NewProc("DestroyWindow").Call(hwnd)
 			return 0
 		case 0x0002: // WM_DESTROY
+			a.closing = true
 			user32.NewProc("KillTimer").Call(hwnd, 1)
 			a.removeTray()
 			user32.NewProc("PostQuitMessage").Call(0)
@@ -572,10 +573,6 @@ func (a *desktopApp) complete() {
 			setText(a.statusText, text)
 		}
 	}
-	if a.pendingReload && !a.busy && a.modalDepth == 0 {
-		a.pendingReload = false
-		a.reloadSettings()
-	}
 	if operationCompleted {
 		a.pollAutomation()
 	}
@@ -590,6 +587,7 @@ func (a *desktopApp) command(id int) {
 			a.message("正在处理存档，请等待完成后再退出。", 0x40)
 			return
 		}
+		a.closing = true
 		user32.NewProc("DestroyWindow").Call(a.window)
 		return
 	}

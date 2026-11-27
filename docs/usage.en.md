@@ -1,114 +1,74 @@
-# Minecraft World Backup
+# Minecraft World Backup Guide
 
 [中文](usage.md) · [Changelog](../CHANGELOG.md) · [Download for Windows](https://github.com/ganwennl/minecraft-backup/releases/latest)
 
-Today I reinstalled our PC and told my daughter her Minecraft worlds were gone. She was almost in tears, so I quickly told her: Dad has a backup, and we can restore them now. She started playing at four and is almost seven now. She has built 11 Bedrock worlds, and we could get them all back.
+When I reinstalled our home PC and joked to my daughter that her Minecraft worlds were gone, she was nearly in tears—until I told her Dad had a backup ready to restore. All 11 Bedrock worlds she had built since age four came right back.
 
-I still remember losing my own saves and an online game account as a child. So when she started playing, I wrote this scheduled backup tool and paired it with my NAS and Google Drive for two copies. It has worked reliably for us over those years. I am sharing it in the hope that it can help you keep the worlds you would hate to lose, too. My NAS and Google Drive setup uses separately configured storage/synchronization; the tool itself writes to a chosen folder and has no built-in cloud API.
+Losing game saves as a kid stuck with me, so when she started playing I wrote this lightweight backup utility and paired its output folder with my NAS and cloud sync. I cleaned it up and open-sourced it in case it helps other players and parents protect their worlds too. The app itself is strictly local and offline: it only writes to the folder you choose.
 
-It backs up and restores **Bedrock and Java Edition worlds on Windows** through a native desktop window. Everyday use needs only the EXE: no Go installation, Java runtime, browser, or extra service is required. The application interface is currently in Chinese; this guide explains its controls in English.
+It supports **Minecraft Bedrock Edition and Java Edition on Windows** through a native Win32 window. Everything runs from a single portable `.exe` without Go, Java, or browser runtimes. (The UI labels are in Chinese; English translations are noted below.)
 
-## Download and setup
+## Download and Setup
 
-1. Download `MinecraftWorldBackup-2.0.0-windows-amd64.zip` from [Releases](https://github.com/ganwennl/minecraft-backup/releases) and extract it into a permanent folder, such as `D:\Apps\MinecraftWorldBackup`. The versioned standalone `.exe` is also available.
-2. Double-click `Minecraft地图备份.exe` inside the ZIP. It is portable, needs no installer, and runs as your normal Windows user.
-3. Optionally run `install-shortcuts.ps1` in that folder for desktop and Start menu shortcuts. If PowerShell blocks a downloaded script, inspect it first, then unblock that file with `Unblock-File .\install-shortcuts.ps1`. Shortcuts are optional.
-4. The release targets 64-bit x64 Windows PCs and was actually checked on Windows 11 x64. No macOS, Linux, or ARM64 application is published.
+1. Download the latest portable archive (such as `MinecraftWorldBackup-2.0.1-windows-amd64.zip`) or standalone `.exe` from [Releases](https://github.com/ganwennl/minecraft-backup/releases) and extract it to a permanent folder like `D:\Apps\MinecraftWorldBackup`.
+2. Run `Minecraft地图备份.exe`. No installer or administrator elevation is needed.
+3. Optional: run `install-shortcuts.ps1` to create Desktop and Start Menu shortcuts (re-running it after moving the folder updates existing shortcuts).
 
-The EXE is unsigned, so Windows may show an unknown publisher warning. Download from this repository and compare its SHA-256 with the release's `SHA256SUMS.txt`:
+Because the binary is not code-signed, Windows SmartScreen may show an unknown publisher prompt on first launch. You can verify the binary against `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash -LiteralPath .\MinecraftWorldBackup-2.0.0-windows-amd64.exe -Algorithm SHA256
+Get-FileHash -LiteralPath .\MinecraftWorldBackup-2.0.1-windows-amd64.exe -Algorithm SHA256
 ```
 
-Icons are built into the EXE; a separate `assets` folder is unnecessary. The ZIP also includes both guides, the changelog, license notices, build/version information, and the optional shortcut script.
+## Manual Backup
 
-## Make a manual backup
+1. Save and exit Minecraft completely, then open the tool.
+2. Check the detected world list; click **重新扫描** (Rescan) if you just created a world.
+3. Click **选择文件夹…** (Choose folder) to pick a backup directory, then click **开始备份** (Start backup). All detected worlds are packed into a timestamped archive such as `Minecraft-Worlds-20261014-153000.zip`.
+4. Click **打开备份文件夹** (Open backup folder) to view your backups.
 
-1. Save your progress and fully exit Minecraft, then open the tool.
-2. Check the world list. Use **重新扫描** (rescan) after creating a new world.
-3. Use **选择文件夹…** (choose folder) for the destination, then **开始备份** (start backup). A manual archive contains **all detected worlds**; individual selection is not currently available.
-4. Wait for completion, then use **打开备份文件夹** (open backup folder). Files are named like `Minecraft-Worlds-20261014-153000.zip`; every manual backup is separate.
+The default destination is `%USERPROFILE%\Documents\MinecraftWorldBackups`. Never place the backup folder inside a Minecraft world directory.
 
-The default destination is `%USERPROFILE%\Documents\MinecraftWorldBackups`. Keep it outside your world folders. Large worlds need time and disk space; do not shut down or force-quit during an operation.
+## Automatic Backups
 
-A backup is a normal ZIP containing world folders and `__minecraft_backup_manifest.json`. It excludes the game application, launcher, account, complete mod installation, and unrelated files; files inside a world directory are included. Keep an extra copy on another drive or in your own cloud storage. The tool writes only to your chosen local or mounted destination.
+- Check **自动备份** (Automatic backup) and choose **每次游戏退出后** (After game exit) or **定时备份** (Scheduled interval, `1–8760` hours such as `12` or `24`). Changes save automatically.
+- If Minecraft is running when a check is due, the tool waits until the game closes and files settle.
+- Automatic backups are stored in the `自动备份` subfolder, keeping **one latest verified ZIP per world**. Unchanged worlds are skipped without rewriting disk files, and existing archives are replaced atomically only after integrity verification succeeds. Make occasional manual backups as well if you want multiple historical snapshots.
+- While automatic backup is enabled, closing or minimizing the window hides it to the system tray (right-click the tray icon to reopen or exit).
+- Check **开机启动** (Start at sign-in) to launch silently in the tray when you sign in to Windows. Uncheck it before moving the `.exe` to a new folder, then re-enable it there.
 
-## Automatic backups
+## Restoring Worlds
 
-- Enable **自动备份** (automatic backup). Choose **每次游戏退出后** (after each session), or **定时备份** (scheduled) with an interval of 1–8760 hours, such as 12 or 24. Settings save automatically.
-- If the game is running when due, it waits for game exit and a quiet period. The last successful check is remembered across restarts.
-- Each world keeps **one latest ZIP** in the `自动备份` subfolder. Unchanged contents are not rewritten; new worlds are added. Manual backups and automatic archives for missing worlds are not deleted.
-- A new ZIP is written and content-checked before replacement. Failure, a restarted game, or changing contents leaves the previous archive intact.
-- The tool must stay running. With automatic backup enabled, closing or minimizing hides it in the tray, whose menu can reopen or exit. For historical versions, also make manual backups or copy automatic ZIPs elsewhere.
-- Optionally enable **开机启动** (start at sign-in) for background launch when your Windows user logs in. Keep the EXE in place; disable this setting before moving, then enable it from the new location.
+1. Exit Minecraft completely (making a manual backup of your current saves first is recommended).
+2. Under **恢复文件** (Restore file), choose a backup `.zip` created by this tool, a standard world `.zip`, or a Bedrock `.mcworld` file, then click **开始恢复** (Start restore).
+3. Launch Minecraft to see the restored worlds.
 
-## Restore worlds
+Restoring is non-destructive: if a world folder with the same name already exists, the restored copy is saved alongside it with a `_restored_timestamp` suffix. The tool does not convert between Bedrock and Java formats or install mods.
 
-1. Fully exit Minecraft and first make a separate backup of the current worlds.
-2. Under **恢复文件** (restore file), select a tool ZIP, ordinary world ZIP, or Bedrock `.mcworld`, then **开始恢复** (start restore).
-3. When finished, reopen Minecraft and check your world list.
+## Detected Save Locations
 
-Restoration creates new folders. **Existing folders are preserved**, and conflicting names get an `_restored_timestamp` suffix. The original archive is unchanged. If a multi-world restore fails partway through, previously restored worlds may remain; check the message and folders before retrying.
-
-This tool does not convert Bedrock/Java editions or game versions, or install mods. Use a compatible game version and the mods a world needs. A normal ZIP should contain one world, or several world folders at its top level, rather than arbitrary whole-computer or launcher archives. Prefer tool-generated archives when unsure.
-
-Bedrock restore chooses the detected directory with the most worlds. With multiple editions or accounts, check the displayed paths and intended game. If none is detected, it tries the newer Bedrock Shared location. Java restores into `%APPDATA%\.minecraft\saves`. A custom restore destination picker is not currently available.
-
-## Detected locations
-
-| Edition | Automatic scan |
+| Edition | Scanned Paths |
 | --- | --- |
-| Newer Bedrock / GDK | `%APPDATA%\Minecraft Bedrock\…\minecraftWorlds` |
-| Older Store Bedrock | `%LOCALAPPDATA%\Packages\Microsoft.MinecraftUWP_*\LocalState\games\com.mojang\minecraftWorlds` |
-| Preview / Beta | Corresponding `Minecraft Bedrock Preview` and `Microsoft.MinecraftWindowsBeta_*` locations |
-| Java | `%APPDATA%\.minecraft\saves` |
+| Bedrock (GDK) | `%APPDATA%\Minecraft Bedrock\...\minecraftWorlds` |
+| Bedrock (Microsoft Store UWP) | `%LOCALAPPDATA%\Packages\Microsoft.MinecraftUWP_*\LocalState\games\com.mojang\minecraftWorlds` |
+| Bedrock Preview / Beta | Matching `Minecraft Bedrock Preview` and `Microsoft.MinecraftWindowsBeta_*` folders |
+| Java Edition (Default) | `%APPDATA%\.minecraft\saves` |
 
-Custom Java launchers, separate modpacks, servers, and phone/console saves are not scanned. Keep independent copies of these folders; do not move your only save just to make it detectable.
+Isolated third-party Java launcher instances, custom modpack directories, and dedicated servers are not scanned automatically.
 
-## Troubleshooting and maintenance
+## Building from Source
 
-- **No worlds:** run the game as the current Windows user, create a world, then rescan. Custom Java paths are outside the scan range.
-- **Game still running:** fully exit and retry. Unknown game state also blocks operations to protect files that may be written; do not randomly terminate unrelated Java programs.
-- **No automatic backup:** check that it is enabled, the tool is still in the tray, and the destination is writable with space. Read the automatic status; scheduled checks need not occur at an exact clock time.
-- **Restored world missing:** check Bedrock versus Preview, the Windows user, and displayed paths. Conflicting directories receive a suffix.
-- **New computer:** copy the ZIP, install and run the appropriate edition, then restore. Old settings are unnecessary.
-- **Update:** fully exit from the tray before replacing the EXE. Backups remain separate; retain its location when sign-in startup is enabled.
-- **Remove:** disable sign-in startup, exit, and delete the application and shortcuts. Settings may be removed from `%LOCALAPPDATA%\MinecraftWorldBackup\settings.json`; keep your archives.
-
-## Build from source
-
-Use Windows, the Go version required by `go.mod` or newer, and GNU `windres.exe` on PATH, for example from MinGW-w64 / MSYS2. Normal builds use the checked-in ICOs and do not require Node.js.
+Requires Windows, Go 1.26+, and GNU `windres.exe` (for example from MinGW-w64 or MSYS2) on `PATH`:
 
 ```powershell
 .\build.ps1
 go test ./...
 go vet ./...
-.\tests\ui\native_ui_test.ps1
-.\tests\ui\automation_ui_test.ps1
+.\scripts\package-release.ps1 -OutputDirectory .\dist\release
 ```
 
-UI tests require an interactive Windows desktop and launch isolated windows and simulated game processes. Exit the real game and tool first. Saves stay in the ignored `build` folder. Checks cover byte-identical restoration, duplicate preservation, single-instance behavior, the tray, and automatic flows; they do not validate every real Minecraft world.
+See [development.md](development.md) for UI integration tests and icon generation details.
 
-With a real game running, automatic flows can use an isolated test host; this does not replace checking the production EXE:
+## Feedback and License
 
-```powershell
-go test -c -o build\MinecraftNativeIntegration.test.exe ./cmd/minecraft-backup
-.\tests\ui\automation_ui_test.ps1 -TestHost
-```
-
-In PowerShell 7, create versioned release files, a portable ZIP, and SHA-256 checksums:
-
-```powershell
-.\scripts\package-release.ps1 -OutputDirectory .\dist
-.\tests\ui\native_ui_test.ps1 -ExePath .\dist\MinecraftWorldBackup-2.0.0-windows-amd64.exe
-.\tests\ui\automation_ui_test.ps1 -ExePath .\dist\MinecraftWorldBackup-2.0.0-windows-amd64.exe
-```
-
-`VERSION` controls the version. Editable icons live in `assets/*.svg`; only regeneration needs Node.js and `sharp`: run `node scripts/build-icons.cjs`.
-
-## Feedback and licensing
-
-Report game version, detected paths, and errors in [Issues](https://github.com/ganwennl/minecraft-backup/issues). Remove private details such as your Windows username; do not upload complete worlds or settings.
-
-My code is released under the [MIT License](../LICENSE). Third-party code and artwork retain their respective terms; see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). This is an independent personal tool with no affiliation to Mojang or Microsoft.
+Feel free to open an [Issue](https://github.com/ganwennl/minecraft-backup/issues) with your game edition and error message (redact personal paths/usernames before posting). Released under the [MIT License](../LICENSE); see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Independent project, not affiliated with Mojang or Microsoft.

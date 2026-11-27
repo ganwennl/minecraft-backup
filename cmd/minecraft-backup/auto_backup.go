@@ -86,9 +86,6 @@ func runAutoBackupWithOps(worlds []world, dest string, gameRunning func() bool, 
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return result, fmt.Errorf("创建自动备份目录失败: %w", err)
 	}
-	if ops.createArchive == nil {
-		ops.createArchive = zipWorlds
-	}
 	if ops.replaceFile == nil {
 		ops.replaceFile = replaceBackupFile
 	}
@@ -157,13 +154,24 @@ func updateAutoBackup(w world, id, target string, gameRunning func() bool, ops a
 		_ = os.Remove(tmp)
 		_ = os.Remove(tmpDir)
 	}()
-	if _, err := ops.createArchive(tmp, []world{w}); err != nil {
-		return false, fmt.Errorf("生成自动备份失败: %w", err)
-	}
-	if err := writeAutoBackupMetadata(tmp, autoBackupMetadata{
+	meta := autoBackupMetadata{
 		Format: "minecraft-auto-backup", Version: 1, WorldID: id, Fingerprint: before,
-	}); err != nil {
-		return false, err
+	}
+	if ops.createArchive == nil {
+		commentBytes, err := json.Marshal(meta)
+		if err != nil {
+			return false, err
+		}
+		if _, err := zipWorldsWithComment(tmp, []world{w}, string(commentBytes), os.Open); err != nil {
+			return false, fmt.Errorf("生成自动备份失败: %w", err)
+		}
+	} else {
+		if _, err := ops.createArchive(tmp, []world{w}); err != nil {
+			return false, fmt.Errorf("生成自动备份失败: %w", err)
+		}
+		if err := writeAutoBackupMetadata(tmp, meta); err != nil {
+			return false, err
+		}
 	}
 	archived, err := fingerprintAutoBackup(tmp, id)
 	if err != nil {
